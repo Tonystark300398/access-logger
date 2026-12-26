@@ -42,6 +42,7 @@ export const DASHBOARD_HTML = `<!doctype html>
     </header>
     <main>
       <div class="controls">
+        <input id="token" type="password" placeholder="Dashboard token" autocomplete="current-password" style="width: 170px" title="Value of DASHBOARD_TOKEN" />
         <input id="ip" placeholder="Filter by IP (e.g. 203.0)" />
         <input id="limit" type="number" value="200" style="width: 90px" title="Max rows" />
         <button class="primary" id="refresh">Reload</button>
@@ -59,6 +60,7 @@ export const DASHBOARD_HTML = `<!doctype html>
         <tbody id="rows"></tbody>
       </table>
       <div id="empty" class="empty" style="display: none">No logs yet. Try hitting <span class="mono">/track</span> a few times.</div>
+      <div id="error" class="empty" style="display: none"></div>
       <p class="note">Times are shown in Vietnam time (UTC+7). Location is an <b>approximate area</b> at the city / ISP level (it can be off by a few to tens of kilometres, especially for mobile / VPN) — it is <b>not a precise address</b> and does not identify an individual. The map link only points to the estimated area, for analytics / security on your own site.</p>
     </main>
     <script>
@@ -97,11 +99,27 @@ export const DASHBOARD_HTML = `<!doctype html>
         const limit = $("limit").value || 200;
         const params = new URLSearchParams({ limit });
         if (ip) params.set("ip", ip);
+        const token = $("token").value.trim();
+        if (!token) { showError("Enter the dashboard token to view logs."); return; }
         try {
-          const res = await fetch("/api/logs?" + params.toString());
-          const data = await res.json();
+          const res = await fetch("/api/logs?" + params.toString(), {
+            headers: { Authorization: "Bearer " + token },
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            if (res.status === 401) sessionStorage.removeItem("al_token");
+            showError(res.status === 401 ? "Wrong token." : (data.error || "Request failed (" + res.status + ")."));
+            return;
+          }
+          sessionStorage.setItem("al_token", token);
+          showError("");
           render(data.entries || []);
-        } catch (e) { console.error(e); }
+        } catch (e) { console.error(e); showError("Could not reach the server."); }
+      }
+      function showError(msg){
+        $("error").textContent = msg;
+        $("error").style.display = msg ? "block" : "none";
+        if (msg) { $("rows").innerHTML = ""; $("empty").style.display = "none"; }
       }
       function render(entries){
         const rows = $("rows"); rows.innerHTML = "";
@@ -128,6 +146,8 @@ export const DASHBOARD_HTML = `<!doctype html>
         $("s-last").textContent = entries.length ? fmtVNTime(entries[0].timestamp) : "—";
       }
       $("refresh").addEventListener("click", load);
+      $("token").value = sessionStorage.getItem("al_token") || "";
+      $("token").addEventListener("keydown", (e)=>{ if(e.key==="Enter") load(); });
       $("ip").addEventListener("keydown", (e)=>{ if(e.key==="Enter") load(); });
       $("auto").addEventListener("change", (e)=>{ if(e.target.checked) timer=setInterval(load,5000); else clearInterval(timer); });
       load();

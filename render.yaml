@@ -18,6 +18,9 @@ services:
       - key: TRUST_PROXY
         # Render sits one proxy in front of your app.
         value: "1"
+      - key: DASHBOARD_TOKEN
+        # Protects /dashboard and /api/logs. Render generates a random value.
+        generateValue: true
       - key: LOG_DIR
         # Point logs at the mounted disk below so they persist across restarts.
         value: "/var/data/logs"

@@ -125,6 +125,7 @@ Log entries are written to `logs/access.log` (one JSON object per line) unless U
 
 | Variable | Description | Default |
 |----------|-------------|---------|
+| `DASHBOARD_TOKEN` | **Required to read logs.** Secret used by `/dashboard` and `/api/logs` (`Authorization: Bearer <token>`). If unset, log reads are disabled (HTTP 503). Use a long random value, e.g. `openssl rand -hex 32`. | — |
 | `PORT` | Server port | `3000` |
 | `TRUST_PROXY` | Number of reverse proxies in front (so `req.ip` is correct) | `1` |
 | `LOG_DIR` | Directory for the log file (file backend) | `./logs` |
@@ -149,7 +150,15 @@ Each visitor who loads your page creates one entry.
 
 ## 📊 Dashboard
 
-Open `/dashboard` to see a table of recent entries: time (Vietnam, UTC+7), IP, approximate region + ISP, a Google Maps link to the estimated area, browser, OS, path and User-Agent. You can filter by IP, limit rows and enable auto-refresh.
+Logged IPs and locations are personal data, so reading them is protected. Set `DASHBOARD_TOKEN`, open `/dashboard`, and enter the token (kept only in the browser tab's `sessionStorage`). The API can also be called directly:
+
+```bash
+curl -H "Authorization: Bearer $DASHBOARD_TOKEN" "https://your-deployment-url/api/logs?limit=100"
+```
+
+`limit` must be an integer from 1 to 1000 (default 200). Only `/track` sends CORS headers; `/api/logs` is same-origin only.
+
+The dashboard shows a table of recent entries: time (Vietnam, UTC+7), IP, approximate region + ISP, a Google Maps link to the estimated area, browser, OS, path and User-Agent. You can filter by IP, limit rows and enable auto-refresh.
 
 Geolocation is **approximate** (city / ISP level, often off by kilometres, unreliable for mobile / CGNAT / VPN) and is not a street address or an identity.
 
@@ -162,7 +171,7 @@ npm install
 npm test
 ```
 
-Uses Node's built-in test runner (`node:test`) with `supertest`, run via `tsx`. Tests cover `/health`, `/track?debug=1` (IP extraction + UA parsing), the GIF beacon, and `/api/logs` (read-back and IP filter). Tests write to a temporary directory, so they don't touch your real `logs/access.log`. Requires Node ≥ 18.19.
+Uses Node's built-in test runner (`node:test`) with `supertest`, run via `tsx`. Tests cover `/health`, `/track?debug=1` (IP extraction + UA parsing), the GIF beacon, and `/api/logs` (read-back, IP filter, token checks, `limit` validation and CORS scope). Tests write to a temporary directory, so they don't touch your real `logs/access.log`. Requires Node ≥ 18.19.
 
 ---
 
@@ -174,13 +183,14 @@ A `render.yaml` Blueprint is included.
 1. Push this repo to GitHub.
 2. On Render: **New → Blueprint**, point it at this repo.
 3. It configures build/start, the `/health` check, `TRUST_PROXY=1`, and a 1 GB disk mounted at `/var/data` with `LOG_DIR=/var/data/logs` so logs persist across restarts.
+4. Render generates a random `DASHBOARD_TOKEN`; copy it from the service's **Environment** tab to sign in to the dashboard.
 
 ### Vercel + Upstash Redis (serverless)
 
 Vercel is serverless and has no persistent writable filesystem, so logs are stored in Upstash Redis.
 1. Import the repo at vercel.com (Express preset, zero-config — no `vercel.json` or `api/` folder needed).
 2. Add an Upstash Redis database: **Storage → Marketplace → Upstash**, connect it to the project (it auto-adds the env vars). Or add `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` manually.
-3. Add `TRUST_PROXY=1`.
+3. Add `TRUST_PROXY=1` and a long random `DASHBOARD_TOKEN` (mark it **Sensitive**).
 4. Deploy. The dashboard then persists logs (keeps the most recent 5,000 entries).
 
 ---
