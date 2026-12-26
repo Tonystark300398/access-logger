@@ -19,6 +19,9 @@ import request from "supertest";
 const TMP_LOG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "access-logger-test-"));
 process.env.LOG_DIR = TMP_LOG_DIR;
 process.env.TRUST_PROXY = "true"; // so x-forwarded-for is honoured in tests
+const TOKEN = "test-dashboard-token";
+process.env.DASHBOARD_TOKEN = TOKEN;
+const AUTH = `Bearer ${TOKEN}`;
 
 // Import after env is set.
 import { createApp, parseUserAgent } from "../src/app";
@@ -69,7 +72,7 @@ test("GET /api/logs returns entries that were just logged", async () => {
     .set("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Safari/604.1")
     .set("X-Forwarded-For", "198.51.100.5");
 
-  const res = await request(app).get("/api/logs?limit=50");
+  const res = await request(app).get("/api/logs?limit=50").set("Authorization", AUTH);
   assert.equal(res.status, 200);
   assert.ok(Array.isArray(res.body.entries));
   assert.ok(res.body.count >= 1);
@@ -80,11 +83,50 @@ test("GET /api/logs returns entries that were just logged", async () => {
 });
 
 test("GET /api/logs?ip= filters by IP substring", async () => {
-  const res = await request(app).get("/api/logs?ip=198.51.100");
+  const res = await request(app).get("/api/logs?ip=198.51.100").set("Authorization", AUTH);
   assert.equal(res.status, 200);
   for (const e of res.body.entries) {
     assert.ok(e.ip.includes("198.51.100"));
   }
+});
+
+test("GET /api/logs without a token is rejected", async () => {
+  const res = await request(app).get("/api/logs");
+  assert.equal(res.status, 401);
+  assert.equal(res.body.entries, undefined);
+});
+
+test("GET /api/logs with a wrong token is rejected", async () => {
+  const res = await request(app).get("/api/logs").set("Authorization", "Bearer nope");
+  assert.equal(res.status, 401);
+});
+
+test("GET /api/logs is disabled when DASHBOARD_TOKEN is not set", async () => {
+  delete process.env.DASHBOARD_TOKEN;
+  try {
+    const res = await request(app).get("/api/logs").set("Authorization", AUTH);
+    assert.equal(res.status, 503);
+  } finally {
+    process.env.DASHBOARD_TOKEN = TOKEN;
+  }
+});
+
+test("GET /api/logs rejects an invalid limit", async () => {
+  for (const bad of ["abc", "-5", "0", "1.5"]) {
+    const res = await request(app).get(`/api/logs?limit=${bad}`).set("Authorization", AUTH);
+    assert.equal(res.status, 400, `limit=${bad}`);
+  }
+});
+
+test("CORS is allowed on /track but not on /api/logs", async () => {
+  const track = await request(app).get("/track").set("Origin", "https://example.com");
+  assert.equal(track.headers["access-control-allow-origin"], "*");
+
+  const logs = await request(app)
+    .get("/api/logs")
+    .set("Origin", "https://example.com")
+    .set("Authorization", AUTH);
+  assert.equal(logs.headers["access-control-allow-origin"], undefined);
 });
 
 test("parseUserAgent handles Android + Firefox", () => {

@@ -7,8 +7,9 @@
  * sent to other people.
  */
 
-import express, { Request, Response } from "express";
+import express, { NextFunction, Request, Response } from "express";
 import cors from "cors";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { appendEntry, readEntries, AccessEntry } from "./store";
 import { DASHBOARD_HTML } from "./dashboard";
 import { lookupGeo } from "./geo";
@@ -73,17 +74,80 @@ export function extractIp(req: Request): {
   return { ip, forwardedChain };
 }
 
+/**
+ * TRUST_PROXY accepts a hop count ("1"), "true"/"false", or an Express
+ * trust-proxy string such as "loopback". Number("true") is NaN, which Express
+ * silently treats as "trust nothing", so parse explicitly.
+ */
+export function parseTrustProxy(raw: string | undefined): number | boolean | string {
+  if (raw === undefined || raw.trim() === "") return 1;
+  const v = raw.trim();
+  if (/^true$/i.test(v)) return true;
+  if (/^false$/i.test(v)) return false;
+  if (/^\d+$/.test(v)) return Number(v);
+  return v;
+}
+
+const DEFAULT_LIMIT = 200;
+const MAX_LIMIT = 1000;
+
+/** Constant-time string comparison (hashing first equalises lengths). */
+function safeEqual(a: string, b: string): boolean {
+  const ha = createHash("sha256").update(a).digest();
+  const hb = createHash("sha256").update(b).digest();
+  return timingSafeEqual(ha, hb);
+}
+
+/**
+ * Protects the log-reading API. Logged IPs and locations are personal data, so
+ * reads require `Authorization: Bearer <DASHBOARD_TOKEN>`. If DASHBOARD_TOKEN
+ * is not configured, reads are refused rather than left open.
+ */
+export function requireDashboardToken(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): void {
+  const expected = process.env.DASHBOARD_TOKEN;
+  if (!expected) {
+    res
+      .status(503)
+      .json({ error: "Log access is disabled: set DASHBOARD_TOKEN to enable it." });
+    return;
+  }
+
+  const header = req.headers.authorization ?? "";
+  const match = /^Bearer\s+(.+)$/i.exec(header);
+  if (!match || !safeEqual(match[1].trim(), expected)) {
+    res.set("WWW-Authenticate", 'Bearer realm="access-logger"');
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+
+  next();
+}
+
+/** Parse ?limit= into an integer in [1, MAX_LIMIT]; null means invalid. */
+export function parseLimit(raw: unknown): number | null {
+  if (raw === undefined || raw === "") return DEFAULT_LIMIT;
+  if (typeof raw !== "string" || !/^\d+$/.test(raw)) return null;
+  const n = Number(raw);
+  if (n < 1) return null;
+  return Math.min(n, MAX_LIMIT);
+}
+
 export function createApp() {
   const app = express();
 
   // Match this to your deployment (see README). Clients can spoof the header,
   // so only trust proxies you actually control.
-  app.set("trust proxy", Number(process.env.TRUST_PROXY ?? 1));
+  app.set("trust proxy", parseTrustProxy(process.env.TRUST_PROXY));
 
-  app.use(cors());
   app.use(express.json());
 
-  app.get("/track", async (req: Request, res: Response) => {
+  // Only the beacon is cross-origin: your own pages on other domains call it.
+  // The log API stays same-origin (no CORS headers) so other sites can't read it.
+  app.get("/track", cors(), async (req: Request, res: Response) => {
     const ua = req.headers["user-agent"] ?? "";
     const { ip, forwardedChain } = extractIp(req);
     const { browser, os } = parseUserAgent(ua);
@@ -120,8 +184,12 @@ export function createApp() {
   });
 
   // Dashboard API (id 8): read back logged entries, newest first.
-  app.get("/api/logs", async (req: Request, res: Response) => {
-    const limit = req.query.limit ? Number(req.query.limit) : 200;
+  app.get("/api/logs", requireDashboardToken, async (req: Request, res: Response) => {
+    const limit = parseLimit(req.query.limit);
+    if (limit === null) {
+      res.status(400).json({ error: `limit must be an integer from 1 to ${MAX_LIMIT}` });
+      return;
+    }
     const ip = typeof req.query.ip === "string" ? req.query.ip : undefined;
     const since =
       typeof req.query.since === "string" ? req.query.since : undefined;
@@ -130,7 +198,8 @@ export function createApp() {
     res.json({ count: entries.length, entries });
   });
 
-  // Dashboard page, served inline so it works on Vercel too.
+  // Dashboard page, served inline so it works on Vercel too. The page itself
+  // holds no data; it asks for the token and sends it to /api/logs.
   app.get("/dashboard", (_req: Request, res: Response) => {
     res.type("html").send(DASHBOARD_HTML);
   });
